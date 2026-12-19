@@ -644,6 +644,22 @@ function soundAlert() {
     audio.play();
 }
 
+function testPushNotification() {
+    fetch('/notifications/test', { method: 'POST' })
+        .then(r => r.json())
+        .then(result => {
+            if (result.success) {
+                alert('Test notification sent');
+            } else {
+                alert('Error sending test notification: ' + (result.error || 'Unknown error'));
+            }
+        })
+        .catch(err => {
+            console.error('Error sending test notification:', err);
+            alert('Error sending test notification.');
+        });
+}
+
 // Check weather preference
 function toggleCheckWeather() {
     const checkbox = document.getElementById('checkWeather');
