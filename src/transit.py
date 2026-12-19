@@ -1,6 +1,7 @@
 import math
 import os
 from datetime import datetime, timedelta
+from typing import Optional
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -14,6 +15,7 @@ from src.constants import (
     CHANGE_ELEVATION,
     INTERVAL_IN_SECS,
     NUM_SECONDS_PER_MIN,
+    SEARCH_RADIUS_KM,
     TOP_MINUTE,
     WEATHER_API_KEY,
     PossibilityLevel,
@@ -23,6 +25,7 @@ from src.flight_data import AirLabsClient, FlightAwareAeroAPIClient
 from src.position import (
     AreaBoundingBox,
     geographic_to_altaz,
+    get_bounding_box,
     get_my_pos,
     haversine_distance,
     predict_position,
@@ -299,6 +302,38 @@ def check_transit(
     return response
 
 
+def get_bounding_box_from_env() -> Optional[AreaBoundingBox]:
+    """Get the optional fixed search area from .env, only if all its values are set."""
+    values = [
+        os.getenv(name)
+        for name in (
+            "LAT_LOWER_LEFT",
+            "LONG_LOWER_LEFT",
+            "LAT_UPPER_RIGHT",
+            "LONG_UPPER_RIGHT",
+        )
+    ]
+
+    if not all(values):
+        if any(values):
+            logger.warning(
+                "Incomplete bounding box in .env, ignoring it and computing it"
+                " from the observer position"
+            )
+        return None
+
+    lat_lower_left, long_lower_left, lat_upper_right, long_upper_right = map(
+        float, values
+    )
+
+    return AreaBoundingBox(
+        lat_lower_left=lat_lower_left,
+        long_lower_left=long_lower_left,
+        lat_upper_right=lat_upper_right,
+        long_upper_right=long_upper_right,
+    )
+
+
 def get_transits(
     latitude: float,
     longitude: float,
@@ -321,20 +356,14 @@ def get_transits(
     test_mode : bool
         If True, return mock results for demonstration
     custom_bbox : dict
-        Optional custom bounding box with keys: lat_lower_left, lon_lower_left, lat_upper_right, lon_upper_right
+        Optional custom bounding box with keys: lat_lower_left, lon_lower_left, lat_upper_right, lon_upper_right.
+        If not given, the bounding box from .env is used if set, otherwise it is computed
+        from the observer position.
     adsb_provider: str:
         Optional ADSB provider name to use. You must set the API Key for the choosen one. Default: `flightaware-aeroapi`.
     check_weather : bool
         If True, check weather only if the API key was configured.
     """
-    # TODO: compute from current user position
-    AREA_BBOX_FROM_ENV = AreaBoundingBox(
-        lat_lower_left=float(os.getenv("LAT_LOWER_LEFT")),
-        long_lower_left=float(os.getenv("LONG_LOWER_LEFT")),
-        lat_upper_right=float(os.getenv("LAT_UPPER_RIGHT")),
-        long_upper_right=float(os.getenv("LONG_UPPER_RIGHT")),
-    )
-
     OBSERVER_POSITION = get_my_pos(
         lat=latitude,
         lon=longitude,
@@ -388,7 +417,8 @@ def get_transits(
     data = list()
     tracking_targets = targets_to_check.copy()  # For response
 
-    # Use custom bounding box if provided, otherwise use default
+    # Search area priority: custom bounding box > fixed one from .env > computed from
+    # the observer position (distance an aircraft flies during the window time)
     if custom_bbox:
         search_bbox = AreaBoundingBox(
             lat_lower_left=custom_bbox["lat_lower_left"],
@@ -397,8 +427,15 @@ def get_transits(
             long_upper_right=custom_bbox["lon_upper_right"],
         )
     else:
-        search_bbox = AREA_BBOX_FROM_ENV
-        logger.info(f"Using bounding box as search area from ENV: {search_bbox}")
+        search_bbox = get_bounding_box_from_env()
+
+        if search_bbox:
+            logger.info(f"Using bounding box as search area from ENV: {search_bbox}")
+        else:
+            search_bbox = get_bounding_box(latitude, longitude, SEARCH_RADIUS_KM)
+            logger.info(
+                f"Using bounding box computed from observer position: {search_bbox}"
+            )
 
     # Instanciate the ADSB provider client
     if adsb_provider == "flightaware-aeroapi":

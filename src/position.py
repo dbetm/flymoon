@@ -16,6 +16,40 @@ class AreaBoundingBox:
     long_upper_right: float
 
 
+def get_bounding_box(lat: float, lon: float, radius_km: float) -> AreaBoundingBox:
+    """Compute the smallest bounding box that contains the circle of `radius_km`
+    centered on a position.
+
+    Parameters
+    ----------
+    lat : float
+        Latitude of the center in decimal degrees.
+    lon : float
+        Longitude of the center in decimal degrees.
+    radius_km : float
+        Radius of the circle in kilometers.
+
+    Returns
+    -------
+    AreaBoundingBox
+        Bounding box in decimal degrees, clamped to valid latitudes and longitudes.
+    """
+    angular_radius = radius_km / EARTH_RADIOUS
+    delta_lat = degrees(angular_radius)
+
+    # Max longitude extent of a spherical circle; if it contains a pole, it spans
+    # every meridian
+    ratio = sin(angular_radius) / cos(radians(lat))
+    delta_lon = degrees(asin(ratio)) if abs(ratio) < 1 else 180.0
+
+    return AreaBoundingBox(
+        lat_lower_left=round(max(lat - delta_lat, -90.0), 6),
+        long_lower_left=round(max(lon - delta_lon, -180.0), 6),
+        lat_upper_right=round(min(lat + delta_lat, 90.0), 6),
+        long_upper_right=round(min(lon + delta_lon, 180.0), 6),
+    )
+
+
 def haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Calculate the great circle distance between two points on Earth using the Haversine formula.
 

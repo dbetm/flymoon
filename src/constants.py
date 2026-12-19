@@ -60,6 +60,10 @@ EARTH_TIMESCALE = load.timescale()
 TOP_MINUTE = 15
 INTERVAL_IN_SECS = 1
 
+# Search area: distance an average commercial aircraft flies during the window time
+AVG_AIRCRAFT_SPEED_KMH = 850
+SEARCH_RADIUS_KM = AVG_AIRCRAFT_SPEED_KMH * TOP_MINUTE / NUM_MINUTES_PER_HOUR
+
 
 # Transit
 class PossibilityLevel(Enum):

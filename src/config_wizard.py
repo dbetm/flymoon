@@ -112,22 +112,26 @@ class ConfigWizard:
     #             })
 
     def _check_bounding_box(self):
-        """Check flight search bounding box, set default if missing."""
+        """Check the optional fixed flight search bounding box. By default it is
+        computed from the observer position, so only an incomplete one is reported.
+        """
         fields = [
             "LAT_LOWER_LEFT",
             "LONG_LOWER_LEFT",
             "LAT_UPPER_RIGHT",
             "LONG_UPPER_RIGHT",
         ]
-        values = {f: os.getenv(f) for f in fields}
+        values = [os.getenv(f) for f in fields]
 
-        missing = [f for f, v in values.items() if not v]
-        if missing:
-            self.errors.append(
+        if any(values) and not all(values):
+            self.warnings.append(
                 {
                     "field": "BOUNDING_BOX",
-                    "message": f"Bounding box are required to search flights",
-                    "severity": "ERROR",
+                    "message": (
+                        "Incomplete bounding box, it will be ignored and computed"
+                        " from your location. Set all of its values or none."
+                    ),
+                    "severity": "WARNING",
                 }
             )
 
@@ -200,7 +204,6 @@ class ConfigWizard:
         try:
             self._setup_adsb_api_keys()
             # self._setup_observer_location() # not required this time
-            self._setup_bounding_box()
             self._setup_notification_api_key()
             self._setup_optional_additional_settings()
         except KeyboardInterrupt:
@@ -308,55 +311,10 @@ class ConfigWizard:
 
     #     print("  Saved!")
 
-    def _setup_bounding_box(self):
-        """Setup flight search bounding box."""
-        print("\n" + "-" * 40)
-        print("STEP 2: Flight Search Area")
-        print("-" * 40)
-        print("\nThe bounding box defines the area to search for flights.")
-        print(
-            "Recommended covering roughly a 15-minute flight radius from your location."
-        )
-
-        fields = [
-            ("LAT_LOWER_LEFT", "Lower-left latitude", -90, 90),
-            ("LONG_LOWER_LEFT", "Lower-left longitude", -180, 180),
-            ("LAT_UPPER_RIGHT", "Upper-right latitude", -90, 90),
-            ("LONG_UPPER_RIGHT", "Upper-right longitude", -180, 180),
-        ]
-
-        current_values = {key: os.getenv(key) for key, *_ in fields}
-        all_set = all(current_values.values())
-
-        if all_set:
-            print(f"\n  Current bounding box:")
-            print(
-                f"    Lower-left:  ({current_values['LAT_LOWER_LEFT']}, {current_values['LONG_LOWER_LEFT']})"
-            )
-            print(
-                f"    Upper-right: ({current_values['LAT_UPPER_RIGHT']}, {current_values['LONG_UPPER_RIGHT']})"
-            )
-            if not self._prompt_yes_no("  Change bounding box?", default=False):
-                return
-
-        print("\n  Enter bounding box coordinates:")
-        print("  (Lower-left is southwest corner, upper-right is northeast corner)")
-
-        for key, label, min_val, max_val in fields:
-            current = current_values[key]
-            default = float(current) if current else None
-            value = self._prompt_float(
-                f"  {label}", default=default, min_val=min_val, max_val=max_val
-            )
-            set_key(self.config_file, key, str(value))
-
-        load_dotenv(self.config_file, override=True)
-        print("  Saved!")
-
     def _setup_optional_additional_settings(self):
         """Setup optional additional settings."""
         print("\n" + "-" * 40)
-        print("STEP 4: Optional Settings")
+        print("STEP 3: Optional Settings")
         print("-" * 40)
 
         # Weather API
@@ -388,7 +346,7 @@ class ConfigWizard:
     def _setup_notification_api_key(self):
         """Setup optional Pushbullet API key for push notifications."""
         print("\n" + "-" * 40)
-        print("STEP 3: Push Notifications (Optional)")
+        print("STEP 2: Push Notifications (Optional)")
         print("-" * 40)
         print("\nPushbullet API key (optional)")
         print(

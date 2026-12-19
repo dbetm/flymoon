@@ -79,6 +79,14 @@ function savePosition() {
         return;
     }
 
+    // A new position discards the bounding box edited on the map, so the one
+    // computed from the new position is used
+    const positionChanged = (
+        parseFloat(localStorage.getItem("latitude")) !== latitude
+        || parseFloat(localStorage.getItem("longitude")) !== longitude
+    );
+    if (positionChanged) resetBoundingBox();
+
     localStorage.setItem("latitude", latitude);
     localStorage.setItem("longitude", longitude);
     localStorage.setItem("elevation", elevation);
@@ -141,8 +149,7 @@ function clearPosition() {
     document.getElementById("elevation").value = "";
     document.getElementById("minAltitude").value = DEFAULT_MIN_ALT.toString();
 
-    // reset bounding box
-    window.boundingBox = null;
+    resetBoundingBox();
 }
 
 function go() {
@@ -424,17 +431,11 @@ function fetchFlights() {
 
         if(autoMode == true && hasVeryPossibleTransits == true) soundAlert();
 
-        // Save bounding box if previously there's no bbox
-        if(!window.boundingBox) {
-            window.boundingBox = data.boundingBox;
-            localStorage.setItem("boundingBox", JSON.stringify(window.boundingBox));
-        }
-
         // Always update map visualization when data is fetched (use deduplicated flights)
         if(mapVisible) {
             const mapData = {...data, flights: uniqueFlights};
             updateMapVisualization(
-                mapData, parseFloat(latitude), parseFloat(longitude), parseFloat(elevation), window.boundingBox
+                mapData, parseFloat(latitude), parseFloat(longitude), parseFloat(elevation), data.boundingBox
             );
 
             // Update altitude display
