@@ -44,6 +44,25 @@ document.addEventListener('click', function unlockAudio() {
     document.removeEventListener('click', unlockAudio);
 }, { once: true });
 
+// The alert <audio> becomes the page's media session, so the browser/OS media
+// keys (play/pause, F8, headset buttons) would replay it. Override them: "play"
+// does nothing and "pause"/"stop" only silence an alert that is already sounding.
+if ('mediaSession' in navigator) {
+    const alertAudio = document.getElementById('alertSound');
+    const mediaKeyHandlers = {
+        play: () => {},
+        pause: () => alertAudio.pause(),
+        stop: () => alertAudio.pause(),
+    };
+    for (const [action, handler] of Object.entries(mediaKeyHandlers)) {
+        try {
+            navigator.mediaSession.setActionHandler(action, handler);
+        } catch (e) {
+            // Action not supported by this browser
+        }
+    }
+}
+
 
 function savePosition() {
     let lat = document.getElementById("latitude");
@@ -621,6 +640,7 @@ function resetResultsTable() {
 
 function soundAlert() {
     const audio = document.getElementById('alertSound');
+    audio.currentTime = 0;
     audio.play();
 }
 
