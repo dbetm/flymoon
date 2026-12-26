@@ -1,43 +1,65 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Iterable, Tuple
+
+from skyfield.timelib import Time
+from skyfield.units import Angle
+from skyfield.vectorlib import VectorSum
 
 from src.constants import ASTRO_EPHEMERIS, EARTH_TIMESCALE
+from src.position import FloatArray, altaz_to_direction
 
 
 class CelestialObject:
 
-    def __init__(self, name: str, observer_position):
+    def __init__(self, name: str, observer_position: VectorSum) -> None:
         self.name = name
         self.altitude = None
         self.azimuthal = None
         self.observer_position = observer_position
         self.data_obj = ASTRO_EPHEMERIS[name]
-        self._position_cache: dict = {}
 
-    def update_position(self, ref_datetime: datetime, use_cache: bool = False):
+    def update_position(self, ref_datetime: datetime) -> None:
         """Get the position of celestial object given the datetime reference from the
         current observer position.
-
-        Results are cached so repeated calls for the same time (e.g. across
-        multiple aircraft in the same transit window) skip the skyfield computation.
 
         Parameters
         ----------
         ref_datetime : datetime
             Python datetime object to get the future or past position of the celestial object.
-        use_cache : bool
-            Check if the position was before calculeted for the same ref_datetime, then cache the coordinates
         """
-        if use_cache and ref_datetime in self._position_cache:
-            self.altitude, self.azimuthal = self._position_cache[ref_datetime]
-            return
+        self.altitude, self.azimuthal = self._get_altaz(
+            EARTH_TIMESCALE.from_datetime(ref_datetime)
+        )
 
-        time_ = EARTH_TIMESCALE.from_datetime(ref_datetime)
+    def get_directions(
+        self, ref_datetime: datetime, secs: Iterable[float]
+    ) -> FloatArray:
+        """Get the directions in which the celestial object is seen at several moments.
+
+        Parameters
+        ----------
+        ref_datetime : datetime
+            Time origin (timezone-aware).
+        secs : array_like
+            Seconds from `ref_datetime`, shape (n,).
+
+        Returns
+        -------
+        np.ndarray
+            Unit vectors (east, north, up), shape (n, 3).
+        """
+        times = EARTH_TIMESCALE.from_datetimes(
+            [ref_datetime + timedelta(seconds=float(sec)) for sec in secs]
+        )
+        altitude, azimuthal = self._get_altaz(times)
+
+        return altaz_to_direction(altitude.degrees, azimuthal.degrees)
+
+    def _get_altaz(self, time_: Time) -> Tuple[Angle, Angle]:
         astrometric = self.observer_position.at(time_).observe(self.data_obj)
-        alt, az, distance = astrometric.apparent().altaz()
+        altitude, azimuthal, _ = astrometric.apparent().altaz()
 
-        self.altitude = alt
-        self.azimuthal = az
-        self._position_cache[ref_datetime] = (alt, az)
+        return altitude, azimuthal
 
     def __str__(self):
         return f"{self.name=}, {self.altitude=}, {self.azimuthal=}"

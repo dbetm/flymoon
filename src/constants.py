@@ -56,9 +56,15 @@ EARTH_TIMESCALE = load.timescale()
 
 
 # Window time
-# 60 * top_min = 900 datapoints for each flight
 TOP_MINUTE = 15
-INTERVAL_IN_SECS = 1
+WINDOW_SECS = TOP_MINUTE * NUM_SECONDS_PER_MIN
+
+# Search of the closest approach: a coarse grid locates it, then the grid is refined
+# around it until reaching the time precision
+COARSE_STEP_SECS = 5
+TIME_PRECISION_SECS = 0.01
+# The Moon and Sun are sampled at this step and interpolated in between
+TARGET_SAMPLE_STEP_SECS = 60
 
 # Search area: distance an average commercial aircraft flies during the window time
 AVG_AIRCRAFT_SPEED_KMH = 850

@@ -1,11 +1,10 @@
-import math
 import os
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import numpy as np
-from skyfield.api import Topos
+from skyfield.vectorlib import VectorSum
 from tzlocal import get_localzone_name
 
 from src import logger
@@ -13,74 +12,32 @@ from src.astro import CelestialObject
 from src.constants import (
     ASTRO_EPHEMERIS,
     CHANGE_ELEVATION,
-    INTERVAL_IN_SECS,
+    COARSE_STEP_SECS,
     NUM_SECONDS_PER_MIN,
     SEARCH_RADIUS_KM,
-    TOP_MINUTE,
+    TARGET_SAMPLE_STEP_SECS,
+    TIME_PRECISION_SECS,
     WEATHER_API_KEY,
+    WINDOW_SECS,
     PossibilityLevel,
 )
 from src.demo import generate_test_flightaware_data
 from src.flight_data import AirLabsClient, FlightAwareAeroAPIClient
 from src.position import (
     AreaBoundingBox,
-    geographic_to_altaz,
+    FloatArray,
+    direction_to_altaz,
+    get_angular_separation,
     get_bounding_box,
+    get_directions_from_observer,
     get_my_pos,
     haversine_distance,
+    normalize,
     predict_position,
 )
 from src.weather import get_weather_condition
 
 EARTH = ASTRO_EPHEMERIS["earth"]
-
-
-def calculate_angular_separation(
-    alt_1: float, az_1: float, alt_2: float, az_2: float
-) -> float:
-    """Calculate great-circle angular separation in alt-az space.
-
-    Uses the spherical law of cosines, which is numerically stable
-    for all separations and altitudes including near the zenith.
-
-    Parameters
-    ----------
-    alt_1 : float
-        Altitude in degrees for the first object
-    az_1 : float
-        Azimuth in degrees for the first object
-    alt_2 : float
-        Altitude in degrees for the second object
-    az_2 : float
-        Azimuth in degrees for the second object
-
-    Returns
-    -------
-    float
-        Angular separation in degrees
-    """
-
-    # Convert to radians
-    alt_1_rad = math.radians(alt_1)
-    az_1_rad = math.radians(az_1)
-    alt_2_rad = math.radians(alt_2)
-    az_2_rad = math.radians(az_2)
-
-    ### Apply spheric cosines law ###
-
-    # Term A: Sines product for altitud
-    term_a = math.sin(alt_1_rad) * math.sin(alt_2_rad)
-
-    # Term B: Product of cosines * cosine of the azimuth diff
-    az_diff = abs(az_1_rad - az_2_rad)
-    term_b = math.cos(alt_1_rad) * math.cos(alt_2_rad) * math.cos(az_diff)
-
-    # Calculate the total angle and convert back to degrees
-    # Note: We bound the value between -1 and 1 to avoid floating-point errors
-    cos_theta = min(1.0, max(-1.0, term_a + term_b))
-    theta_rad = math.acos(cos_theta)
-
-    return math.degrees(theta_rad)
 
 
 def get_possibility_level(angular_separation: float) -> str:
@@ -135,148 +92,189 @@ def resolve_flight_ref_datetime(
     return flight_ref_datetime
 
 
-def check_transit(
-    flight: dict,
-    window_time: list,
+def find_closest_approaches(
+    flights: List[dict],
     ref_datetime: datetime,
-    observer_position: Topos,
+    observer_position: VectorSum,
     target: CelestialObject,
-    earth_ref,
-) -> dict:
-    """Given the data of a flight, compute a possible transit with the target.
+) -> Tuple[FloatArray, FloatArray, FloatArray]:
+    """Find when each flight will be seen the closest to the target, from now until the end
+    of the window time. All flights are computed at once.
 
     Parameters
     ----------
-    flight : dict
-        Dictionary containing the fligh data: latitude, longitude, speed, direction, elevation,
-        name (which is the id of the flight), origin, destination, and coded elevation_change.
-    window_time : array_like
-        Data points of time in minutes to compute ahead from reference datetime.
-    ref_datetime: datetime
-        Current datetime (timezone-aware). Used as the time origin for ETA reporting and as
-        fallback when flight.last_update is unavailable or unparseable.
-    observer_position: Topos
-        Object from skifield library which was instanced with current position of the observer (
-        latitude, longitude and elevation).
-    target: CelestialObject
-        It could be the Moon or Sun, or whatever celestial object to compute a possible transit.
-    earth_ref: Any
-        Earth data gotten from the de421.bsp database by NASA's JPL.
+    flights : List[dict]
+        Parsed data of the flights, at least one. See `check_transits`.
+    ref_datetime : datetime
+        Current datetime (timezone-aware).
+    observer_position : VectorSum
+        Skyfield position of the observer.
+    target : CelestialObject
+        Moon or Sun.
 
     Returns
     -------
-    ans : dict
-        Dictionary with the results data, completely filled when it's a possible transit. The data includes:
-        id, origin, destination, time, target_alt, plane_alt, target_az, plane_az, alt_diff, az_diff,
-        is_possible_transit, and change_elev.
+    secs : np.ndarray
+        Seconds from `ref_datetime` to the closest approach, shape (n,).
+    plane_directions, target_directions : np.ndarray
+        Unit vectors (east, north, up) in which the plane and the target will be seen at
+        that moment, shape (n, 3).
 
     Notes
     -----
-    Position prediction is anchored to flight.last_update when available, which reduces positional
-    error caused by the lag between the data capture time and the moment this function runs.
-    The reported ``time`` (ETA) is always relative to ``ref_datetime`` (current time), regardless
-    of which anchor was used internally, so callers always receive a true ETA from now.
+    Planes are assumed to keep their speed, direction and elevation. A coarse grid of times
+    locates the minimum angular separation, and then the grid is refined around it. A fixed
+    step of 1 second is not enough: a plane can move about 1° per second, and the radius of
+    the Moon and Sun is only 0.25°.
     """
-    flight_ref_datetime = resolve_flight_ref_datetime(ref_datetime, flight)
+    lat, lon, speed, direction, elevation = (
+        np.array([flight[key] for flight in flights], dtype=float)[:, np.newaxis]
+        for key in ("latitude", "longitude", "speed", "direction", "elevation")
+    )
+    # Seconds elapsed since the position of each flight was recorded
+    lag_secs = np.array(
+        [
+            (
+                ref_datetime - resolve_flight_ref_datetime(ref_datetime, flight)
+            ).total_seconds()
+            for flight in flights
+        ]
+    )[:, np.newaxis]
 
-    # Minutes elapsed between the flight's positional anchor and now.
-    # Subtracted from window_time offsets so the reported ETA is relative to ref_datetime.
-    lag_minutes = (ref_datetime - flight_ref_datetime).total_seconds() / 60.0
+    sample_secs = np.arange(
+        0, WINDOW_SECS + TARGET_SAMPLE_STEP_SECS, TARGET_SAMPLE_STEP_SECS
+    )
+    target_samples = target.get_directions(ref_datetime, sample_secs)
 
-    min_angular_sep = float("inf")
-    response = None
-    no_decreasing_count = 0
-    update_response = False
+    def get_plane_directions(secs: FloatArray) -> FloatArray:
+        future_lat, future_lon = predict_position(
+            lat, lon, speed, direction, (secs + lag_secs) / NUM_SECONDS_PER_MIN
+        )
+        return get_directions_from_observer(
+            future_lat, future_lon, elevation, observer_position.target
+        )
+
+    def get_target_directions(secs: FloatArray) -> FloatArray:
+        return normalize(
+            np.stack(
+                [np.interp(secs, sample_secs, axis) for axis in target_samples.T],
+                axis=-1,
+            )
+        )
+
+    def pick_closest(secs: FloatArray) -> FloatArray:
+        separation = get_angular_separation(
+            get_plane_directions(secs), get_target_directions(secs)
+        )
+        return np.take_along_axis(secs, separation.argmin(axis=1)[:, np.newaxis], 1)
+
+    # The search starts now and not when the position was recorded, otherwise transits
+    # that already happened would be reported
+    coarse_secs = np.arange(0, WINDOW_SECS + COARSE_STEP_SECS, COARSE_STEP_SECS)
+    closest = pick_closest(np.tile(coarse_secs, (len(flights), 1)))
+
+    step = COARSE_STEP_SECS
+    while step > TIME_PRECISION_SECS:
+        nearby_secs = closest + step * np.linspace(-1, 1, 21)
+        closest = pick_closest(np.clip(nearby_secs, 0, WINDOW_SECS))
+        step /= 10
+
+    return (
+        closest[:, 0],
+        get_plane_directions(closest)[:, 0],
+        get_target_directions(closest)[:, 0],
+    )
+
+
+def check_transits(
+    flights: List[dict],
+    ref_datetime: datetime,
+    observer_position: VectorSum,
+    target: CelestialObject,
+) -> List[dict]:
+    """Given the data of the flights, compute their possible transits with the target.
+
+    Parameters
+    ----------
+    flights : List[dict]
+        Dictionaries containing the flight data: latitude, longitude, speed, direction,
+        elevation, name (which is the id of the flight), origin, destination, coded
+        elevation_change and last_update.
+    ref_datetime : datetime
+        Current datetime (timezone-aware). Used as the time origin for ETA reporting and as
+        fallback when flight.last_update is unavailable or unparseable.
+    observer_position : VectorSum
+        Skyfield position of the observer (latitude, longitude and elevation).
+    target : CelestialObject
+        It could be the Moon or Sun, or whatever celestial object to compute a possible transit.
+
+    Returns
+    -------
+    List[dict]
+        One result for each flight, in the same order, with the data of the moment when it
+        will be the closest to the target. The ETA is in minutes from `ref_datetime`.
+    """
+    if not flights:
+        return []
+
+    closest_secs, plane_directions, target_directions = find_closest_approaches(
+        flights, ref_datetime, observer_position, target
+    )
+    separations = get_angular_separation(plane_directions, target_directions)
+    plane_alts, plane_azs = direction_to_altaz(plane_directions)
+    target_alts, target_azs = direction_to_altaz(target_directions)
+
+    observer = observer_position.target
     POSSIBLE_TRANSIT_LEVELS = {
         PossibilityLevel.HIGH.value,
         PossibilityLevel.MEDIUM.value,
     }
+    results = list()
 
-    # Calculate horizontal distance from observer to aircraft in kilometers
-    distance_km = haversine_distance(
-        float(observer_position.target.latitude.degrees),
-        float(observer_position.target.longitude.degrees),
-        flight["latitude"],
-        flight["longitude"],
-    )
-
-    for idx, minute in enumerate(window_time):
-        # Get future position of plane
-        future_lat, future_lon = predict_position(
-            lat=flight["latitude"],
-            lon=flight["longitude"],
-            speed=flight["speed"],
-            direction=flight["direction"],
-            minutes=minute,
-        )
-
-        future_time = flight_ref_datetime + timedelta(minutes=minute)
-
-        # Convert future position of plane to alt-azimuthal coordinates
-        future_alt, future_az = geographic_to_altaz(
-            future_lat,
-            future_lon,
-            flight["elevation"],
-            earth_ref,
-            observer_position,
-            future_time,
-        )
-
-        if idx > 0 and idx % 5 == 0:
-            # Update target position every 5 data points (0.1 min, 5s)
-            target.update_position(future_time, use_cache=True)
-
-        alt_diff = abs(future_alt - target.altitude.degrees)
-        az_diff_raw = abs(future_az - target.azimuthal.degrees)
-        az_diff = min(az_diff_raw, 360.0 - az_diff_raw)
-
-        angular_sep = calculate_angular_separation(
-            alt_1=target.altitude.degrees,
-            az_1=target.azimuthal.degrees,
-            alt_2=future_alt,
-            az_2=future_az,
-        )
-
-        if angular_sep < min_angular_sep:
-            no_decreasing_count = 0
-            min_angular_sep = angular_sep
-            update_response = True
-        else:
-            no_decreasing_count += 1
-
-        if no_decreasing_count >= 120:
-            logger.info(
-                f"Angular separation increasing, stop checking at min={round(minute, 2)}"
+    for idx, flight in enumerate(flights):
+        secs, separation, plane_alt, plane_az, target_alt, target_az = (
+            float(values[idx])
+            for values in (
+                closest_secs,
+                separations,
+                plane_alts,
+                plane_azs,
+                target_alts,
+                target_azs,
             )
-            break
+        )
+        possibility_level = get_possibility_level(separation)
+        is_possible_transit = 1 if possibility_level in POSSIBLE_TRANSIT_LEVELS else 0
+        az_diff = abs(plane_az - target_az)
 
-        # Always track aircraft above horizon, will be classified by angular separation
-        if update_response:
-            possibility_level = get_possibility_level(angular_sep)
-            eta = max(0, float(minute - lag_minutes))
-            is_possible_transit = (
-                1 if possibility_level in POSSIBLE_TRANSIT_LEVELS else 0
-            )
+        # Horizontal distance from observer to aircraft in kilometers
+        distance_km = haversine_distance(
+            float(observer.latitude.degrees),
+            float(observer.longitude.degrees),
+            flight["latitude"],
+            flight["longitude"],
+        )
 
-            response = {
+        results.append(
+            {
                 "id": flight["name"],
                 "aircraft_type": flight.get("aircraft_type", "N/A"),
                 "fa_flight_id": flight.get("fa_flight_id", ""),
                 "origin": flight["origin"],
                 "destination": flight["destination"],
-                "alt_diff": round(float(alt_diff), 2),
-                "az_diff": round(float(az_diff), 2),
-                "angular_separation": round(float(angular_sep), 2),
-                "eta": round(eta, 2),
+                "alt_diff": round(abs(plane_alt - target_alt), 2),
+                "az_diff": round(min(az_diff, 360 - az_diff), 2),
+                "angular_separation": round(separation, 2),
+                "eta": round(secs / NUM_SECONDS_PER_MIN, 2),
                 "transit_datetime": (
-                    (ref_datetime + timedelta(minutes=eta)).strftime("%H:%M:%S")
+                    (ref_datetime + timedelta(seconds=secs)).strftime("%H:%M:%S")
                     if is_possible_transit == 1
                     else None
                 ),
-                "target_alt": round(float(target.altitude.degrees), 2),
-                "plane_alt": round(float(future_alt), 2),
-                "target_az": round(float(target.azimuthal.degrees), 2),
-                "plane_az": round(float(future_az), 2),
+                "target_alt": round(target_alt, 2),
+                "plane_alt": round(plane_alt, 2),
+                "target_az": round(target_az, 2),
+                "plane_az": round(plane_az, 2),
                 "is_possible_transit": is_possible_transit,
                 "possibility_level": possibility_level,
                 "elevation_change": CHANGE_ELEVATION.get(
@@ -294,12 +292,9 @@ def check_transit(
                 # "waypoints": flight.get("waypoints"),
                 "last_data_update": flight.get("last_update"),
             }
-        update_response = False
+        )
 
-    if not response:
-        raise Exception("No response was generated!")
-
-    return response
+    return results
 
 
 def get_bounding_box_from_env() -> Optional[AreaBoundingBox]:
@@ -380,11 +375,6 @@ def get_transits(
     logger.info(
         f"Starting transit computation for {target_name} target, using {adsb_provider} ADS-B provider"
     )
-
-    window_time = np.linspace(
-        0, TOP_MINUTE, TOP_MINUTE * (NUM_SECONDS_PER_MIN // INTERVAL_IN_SECS)
-    )
-    # logger.info(f"number of times to check for each flight: {len(window_time)}")
 
     # Get the local timezone using tzlocal
     local_timezone = get_localzone_name()
@@ -477,7 +467,11 @@ def get_transits(
             if parsed_data_flight:
                 flight_data.append(parsed_data_flight)
 
-        logger.info(f"there are {len(flight_data)} flights near")
+        num_discarded = len(raw_flight_data["flights"]) - len(flight_data)
+        logger.info(
+            f"there are {len(flight_data)} flights near"
+            f" ({num_discarded} discarded due to incomplete data)"
+        )
 
         # Check transits for each target
         for target in targets_to_check:
@@ -489,18 +483,12 @@ def get_transits(
                 datetime.now()
             )  # get again datetime as reference, must be updated as possible
             ref_datetime = naive_datetime_now.replace(tzinfo=ZoneInfo(local_timezone))
-            for flight in flight_data:
-                celestial_obj.update_position(ref_datetime=ref_datetime)
+            transit_results = check_transits(
+                flight_data, ref_datetime, OBSERVER_POSITION, celestial_obj
+            )
+            data.extend(transit_results)
 
-                transit_result = check_transit(
-                    flight,
-                    window_time,
-                    ref_datetime,
-                    OBSERVER_POSITION,
-                    celestial_obj,
-                    EARTH,
-                )
-                data.append(transit_result)
+            for transit_result in transit_results:
                 logger.info(transit_result)
 
     return {
