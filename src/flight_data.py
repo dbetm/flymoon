@@ -3,7 +3,7 @@ import os
 from abc import ABC, abstractmethod
 from datetime import datetime
 from http import HTTPStatus
-from typing import List, Optional
+from typing import List, Optional, Union
 
 import requests
 
@@ -49,32 +49,39 @@ class FlightAwareAeroAPIClient(ADSBProviderClient):
             # If not successful, raise exception with the status code and response text
             raise Exception(f"Error: {response.status_code}, {response.text}")
 
-    def parse(self, flight: dict) -> dict:
-        has_destination = isinstance(flight.get("destination"), dict)
+    def parse(self, flight: dict) -> Optional[dict]:
+        position = flight.get("last_position") or {}
+
+        # check that exists essential data
+        for col in ["latitude", "longitude", "heading", "groundspeed", "altitude"]:
+            if position.get(col) is None:
+                return None
 
         return {
             "name": flight["ident"],
             "aircraft_type": flight.get("aircraft_type", "N/A"),
             "fa_flight_id": flight.get("fa_flight_id", ""),
-            "origin": flight["origin"]["city"],
-            "destination": (
-                "N/D"
-                if not has_destination
-                else flight.get("destination", dict()).get("city")
-            ),
-            "latitude": flight["last_position"]["latitude"],
-            "longitude": flight["last_position"]["longitude"],
-            "direction": flight["last_position"]["heading"],
-            "speed": int(flight["last_position"]["groundspeed"]) * 1.852,  # km/h
-            "elevation": int(flight["last_position"]["altitude"])
+            "origin": self._get_city(flight.get("origin")),
+            "destination": self._get_city(flight.get("destination")),
+            "latitude": position["latitude"],
+            "longitude": position["longitude"],
+            "direction": position["heading"],
+            "speed": int(position["groundspeed"]) * 1.852,  # km/h
+            "elevation": int(position["altitude"])
             * 0.3048
             * 100,  # hundreds of feet to meters (for calculations)
-            "elevation_change": flight["last_position"]["altitude_change"],
-            "waypoints": (
-                flight["waypoints"] if len(flight.get("waypoints", [])) > 0 else None
-            ),
-            "last_update": flight["last_position"]["timestamp"],
+            "elevation_change": position.get("altitude_change"),
+            "waypoints": flight.get("waypoints") or None,
+            "last_update": position.get("timestamp"),
         }
+
+    @staticmethod
+    def _get_city(airport: Optional[Union[dict, str]]) -> str:
+        # It could be null or a text, e.g. "None" in the example data
+        if not isinstance(airport, dict):
+            return "N/D"
+
+        return airport.get("city") or "N/D"
 
 
 class AirLabsClient(ADSBProviderClient):
@@ -101,19 +108,32 @@ class AirLabsClient(ADSBProviderClient):
             raise Exception(f"Error: {response.status_code}, {response.text}")
 
     def parse(self, flight: dict) -> Optional[dict]:
-        v_speed = flight.get("v_speed", 0)
+        v_speed = flight.get("v_speed") or 0
 
         # check that exists essential data
         for col in ["speed", "lat", "lng", "dir", "alt"]:
-            if not flight.get(col):
+            if flight.get(col) is None:
                 return None
 
+        # it's on the ground
+        if flight["speed"] == 0 or flight["alt"] == 0:
+            return None
+
+        name = (
+            flight.get("flight_icao")
+            or flight.get("flight_iata")
+            or flight.get("reg_number")
+            or flight.get("hex")
+            or "N/D"
+        )
+        updated = flight.get("updated")
+
         return {
-            "name": flight["flight_icao"],
+            "name": name,
             "aircraft_type": flight.get("aircraft_icao", "N/A"),
             "fa_flight_id": flight.get("flight_iata", ""),
-            "origin": flight["dep_iata"],
-            "destination": flight["arr_iata"],
+            "origin": flight.get("dep_iata") or "N/D",
+            "destination": flight.get("arr_iata") or "N/D",
             "latitude": flight["lat"],
             "longitude": flight["lng"],
             "direction": flight["dir"],
@@ -121,7 +141,9 @@ class AirLabsClient(ADSBProviderClient):
             "elevation": flight["alt"],  # meters
             "elevation_change": "-" if v_speed == 0 else ("C" if v_speed > 0 else "D"),
             "waypoints": None,
-            "last_update": convert_unix_timestamp_to_datetime_str(flight["updated"]),
+            "last_update": (
+                convert_unix_timestamp_to_datetime_str(updated) if updated else None
+            ),
         }
 
 

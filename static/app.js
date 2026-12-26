@@ -44,6 +44,25 @@ document.addEventListener('click', function unlockAudio() {
     document.removeEventListener('click', unlockAudio);
 }, { once: true });
 
+// The alert <audio> becomes the page's media session, so the browser/OS media
+// keys (play/pause, F8, headset buttons) would replay it. Override them: "play"
+// does nothing and "pause"/"stop" only silence an alert that is already sounding.
+if ('mediaSession' in navigator) {
+    const alertAudio = document.getElementById('alertSound');
+    const mediaKeyHandlers = {
+        play: () => {},
+        pause: () => alertAudio.pause(),
+        stop: () => alertAudio.pause(),
+    };
+    for (const [action, handler] of Object.entries(mediaKeyHandlers)) {
+        try {
+            navigator.mediaSession.setActionHandler(action, handler);
+        } catch (e) {
+            // Action not supported by this browser
+        }
+    }
+}
+
 
 function savePosition() {
     let lat = document.getElementById("latitude");
@@ -59,6 +78,14 @@ function savePosition() {
         alert("Please, type all your coordinates. Use MAPS.ie or Google Earth");
         return;
     }
+
+    // A new position discards the bounding box edited on the map, so the one
+    // computed from the new position is used
+    const positionChanged = (
+        parseFloat(localStorage.getItem("latitude")) !== latitude
+        || parseFloat(localStorage.getItem("longitude")) !== longitude
+    );
+    if (positionChanged) resetBoundingBox();
 
     localStorage.setItem("latitude", latitude);
     localStorage.setItem("longitude", longitude);
@@ -122,8 +149,7 @@ function clearPosition() {
     document.getElementById("elevation").value = "";
     document.getElementById("minAltitude").value = DEFAULT_MIN_ALT.toString();
 
-    // reset bounding box
-    window.boundingBox = null;
+    resetBoundingBox();
 }
 
 function go() {
@@ -405,17 +431,11 @@ function fetchFlights() {
 
         if(autoMode == true && hasVeryPossibleTransits == true) soundAlert();
 
-        // Save bounding box if previously there's no bbox
-        if(!window.boundingBox) {
-            window.boundingBox = data.boundingBox;
-            localStorage.setItem("boundingBox", JSON.stringify(window.boundingBox));
-        }
-
         // Always update map visualization when data is fetched (use deduplicated flights)
         if(mapVisible) {
             const mapData = {...data, flights: uniqueFlights};
             updateMapVisualization(
-                mapData, parseFloat(latitude), parseFloat(longitude), parseFloat(elevation), window.boundingBox
+                mapData, parseFloat(latitude), parseFloat(longitude), parseFloat(elevation), data.boundingBox
             );
 
             // Update altitude display
@@ -621,7 +641,24 @@ function resetResultsTable() {
 
 function soundAlert() {
     const audio = document.getElementById('alertSound');
+    audio.currentTime = 0;
     audio.play();
+}
+
+function testPushNotification() {
+    fetch('/notifications/test', { method: 'POST' })
+        .then(r => r.json())
+        .then(result => {
+            if (result.success) {
+                alert('Test notification sent');
+            } else {
+                alert('Error sending test notification: ' + (result.error || 'Unknown error'));
+            }
+        })
+        .catch(err => {
+            console.error('Error sending test notification:', err);
+            alert('Error sending test notification.');
+        });
 }
 
 // Check weather preference

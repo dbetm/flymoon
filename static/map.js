@@ -164,6 +164,14 @@ function updateBoundingBox(latLowerLeft, lonLowerLeft, latUpperRight, lonUpperRi
     map.fitBounds(extendedBounds, { padding: [50, 50] });
 }
 
+// Discard the bounding box edited on the map, so the next search uses the one
+// computed from the observer position
+function resetBoundingBox() {
+    window.boundingBox = null;
+    localStorage.removeItem("boundingBox");
+    boundingBoxUserEdited = false;
+}
+
 function clearAzimuthArrows() {
     // Remove all existing arrows
     Object.values(azimuthArrows).forEach(arrow => {
@@ -438,10 +446,10 @@ function updateMapVisualization(data, observerLat, observerLon, observerElev, bb
     // Update bounding box if provided
     if (bbox) {
         updateBoundingBox(
-            data.boundingBox.latLowerLeft,
-            data.boundingBox.lonLowerLeft,
-            data.boundingBox.latUpperRight,
-            data.boundingBox.lonUpperRight
+            bbox.latLowerLeft,
+            bbox.lonLowerLeft,
+            bbox.latUpperRight,
+            bbox.lonUpperRight
         );
     }
 

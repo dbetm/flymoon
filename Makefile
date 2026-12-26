@@ -37,6 +37,13 @@ lint-apply:
 	)
 
 
+test:
+	@( \
+		$(CMD_ACTIVATE_VENV) || exit 1; \
+		python3 -m unittest discover -s tests -t .; \
+	)
+
+
 create-env:
 	@$(CMD_CHECK_ENV)
 

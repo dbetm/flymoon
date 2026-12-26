@@ -50,3 +50,19 @@ async def send_notifications(flight_data: List[dict], target: str) -> None:
     )
 
     logger.info("notification sent!")
+
+
+def send_test_notification() -> None:
+    """Send a test notification to check the push notification setup."""
+    API_TOKEN = os.getenv("PUSH_BULLET_API_KEY")
+
+    if not API_TOKEN:
+        raise ValueError("PUSH_BULLET_API_KEY is not set in .env")
+
+    pb = Pushbullet(API_TOKEN)
+    pb.push_note(
+        title="Flymoon test notification 🌙",
+        body="If you can read this, push notifications are working.",
+    )
+
+    logger.info("test notification sent!")

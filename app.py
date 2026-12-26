@@ -18,7 +18,7 @@ load_dotenv()
 from src import logger
 from src.config_wizard import ConfigWizard
 from src.flight_data import save_possible_transits, sort_results
-from src.notify import send_notifications
+from src.notify import send_notifications, send_test_notification
 from src.transit import get_transits
 
 app = Flask(__name__)
@@ -124,6 +124,20 @@ def get_all_flights():
             )
 
     return jsonify(data)
+
+
+@app.route("/notifications/test", methods=["POST"])
+def test_notification():
+    """Send a test push notification."""
+    try:
+        send_test_notification()
+    except Exception as e:
+        logger.error(
+            f"Error while trying to send test notification. Details:\n{str(e)}"
+        )
+        return jsonify({"error": str(e)}), HTTPStatus.INTERNAL_SERVER_ERROR
+
+    return jsonify({"success": True}), HTTPStatus.OK
 
 
 @app.route("/gallery")
